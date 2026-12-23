@@ -21,6 +21,7 @@ val expectedFacts: Map<DocType, List<FactKey>> = mapOf(
     DocType.PAN to listOf(FactKey.NAME, FactKey.FATHER, FactKey.DOB, FactKey.PAN),
     DocType.VOTER_ID to listOf(FactKey.NAME, FactKey.FATHER, FactKey.GENDER, FactKey.VOTER_ID),
     DocType.DRIVING_LICENSE to listOf(FactKey.NAME, FactKey.DOB, FactKey.DL_NUMBER, FactKey.EXPIRY),
+    DocType.VEHICLE_RC to listOf(FactKey.NAME, FactKey.VEHICLE_REG, FactKey.EXPIRY),
     DocType.PASSPORT to listOf(FactKey.NAME, FactKey.DOB, FactKey.GENDER, FactKey.PASSPORT, FactKey.EXPIRY),
     DocType.BANK to listOf(FactKey.NAME, FactKey.ACCOUNT_NO, FactKey.IFSC, FactKey.BANK_NAME),
     DocType.MARKSHEET to listOf(FactKey.NAME, FactKey.ROLL),
@@ -123,6 +124,13 @@ fun normalize(key: FactKey, v: String) = when (key) {
 }
 
 fun mask(key: FactKey, v: String) = if (key.sensitive) v.mapIndexed { i, c -> if (i < v.length - 4 && c.isLetterOrDigit()) '•' else c }.joinToString("") else v
+
+fun spokenValue(key: FactKey, v: String): String {
+    if (!key.sensitive) return v
+    val last = v.filter(Char::isLetterOrDigit).takeLast(4)
+    val base = if (last.isEmpty()) key.label else "${key.label} ending $last"
+    return if (key.shareable) base else "$base, kept private"
+}
 
 private val ddmmyyyy = DateTimeFormatter.ofPattern("dd/MM/yyyy")
 fun parseDate(s: String): LocalDate? = runCatching { LocalDate.parse(s.trim(), ddmmyyyy) }.getOrNull()

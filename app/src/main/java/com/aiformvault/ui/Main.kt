@@ -94,7 +94,9 @@ object Session { @Volatile var external = false }
 /** App-wide state. Holds only the application context, so it outlives activity recreation. */
 class AppState(val ctx: Context) {
     val lock = Lock(ctx)
-    var data by mutableStateOf(runCatching { Store.load(ctx) }.getOrElse { VaultData() })
+    private val initialLoad = runCatching { Store.load(ctx) }
+    var data by mutableStateOf(initialLoad.getOrElse { VaultData() })
+    var storageError by mutableStateOf(initialLoad.exceptionOrNull()?.message)
     var locked by mutableStateOf(lock.hasPin)
     var gate by mutableStateOf(if (!lock.onboarded) Gate.ONBOARDING else if (!lock.hasPin && !lock.pinSkipped) Gate.PIN_SETUP else Gate.NONE)
     val stack = mutableStateListOf<Route>(Route.Home)
@@ -103,7 +105,18 @@ class AppState(val ctx: Context) {
     var searchSeed = ""
 
     /** Applies a change and persists it encrypted. Every write goes through here. */
-    fun update(f: (VaultData) -> VaultData) { data = f(data); Store.save(ctx, data) }
+    fun update(f: (VaultData) -> VaultData) {
+        check(storageError == null) { "Vault storage is unavailable; reload before making changes" }
+        val next = f(data)
+        Store.save(ctx, next)
+        data = next
+    }
+
+    fun reload() {
+        runCatching { Store.load(ctx) }
+            .onSuccess { data = it; storageError = null }
+            .onFailure { storageError = it.message ?: "Couldn't open the encrypted vault" }
+    }
 
     val route get() = stack.last()
     fun go(r: Route) { stack += r }
@@ -187,7 +200,13 @@ fun rememberScanner(pageLimit: Int, onError: (String) -> Unit, onPages: (List<Ur
 @Composable
 fun App(state: AppState) {
     Box(Modifier.fillMaxSize().background(C.paper).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).imePadding()) {
-        when {
+        if (state.storageError != null) {
+            Screen("Vault unavailable") {
+                Note(true, Ic.alert, "Couldn't open your encrypted vault", state.storageError ?: "The stored data couldn't be read.")
+                Para("Your data has not been replaced. Check this device's secure storage and try again.", top = 8.dp)
+                Btn("Try again", onClick = state::reload)
+            }
+        } else when {
             state.gate == Gate.ONBOARDING -> Onboarding(state)
             state.gate == Gate.PIN_SETUP -> PinSetup(state)
             state.locked -> LockScreen(state)
@@ -300,8 +319,8 @@ private fun HomeScreen(state: AppState) {
     val self = data.self
     val conflicts = remember(data) { mismatches(profile(data)) }
     val pending = data.people.filter { !it.confirmed }
-    // Same 180-day window search() uses for "expiring soon", so the tile and the list it opens agree.
-    val expiring = data.documents.count { (daysLeft(it) ?: Long.MAX_VALUE) <= 180 }
+    // Keep the Home summary aligned with the documented 90-day reminder window.
+    val expiring = data.documents.count { (daysLeft(it) ?: Long.MAX_VALUE) in 0..90 }
     val greeting = when (LocalTime.now().hour) { in 5..11 -> "Good morning"; in 12..16 -> "Good afternoon"; else -> "Good evening" }
     Screen(tabs = true, header = {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -329,7 +348,7 @@ private fun HomeScreen(state: AppState) {
                     BcNum(data.documents.size, "Documents saved", big = true)
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Bc(Modifier.fillMaxWidth(), warn = expiring > 0, onClick = { state.searchSeed = "expiring soon"; state.go(Route.Search) }) {
+                    Bc(Modifier.fillMaxWidth(), warn = expiring > 0, onClick = { state.searchSeed = "expiring within 90 days"; state.go(Route.Search) }) {
                         I(Ic.alert); BcNum(expiring, "Expiring soon", warn = expiring > 0)
                     }
                     Bc(Modifier.fillMaxWidth(), warn = conflicts.isNotEmpty(), onClick = { state.tab(Route.Profile) }) {

@@ -53,6 +53,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,10 +80,12 @@ import com.aiformvault.mask
 import com.aiformvault.nameKeys
 import com.aiformvault.normalize
 import com.aiformvault.sameName
+import com.aiformvault.spokenValue
 import com.aiformvault.suggestRelations
 import com.aiformvault.suggestTitle
 import com.aiformvault.titleCase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -148,24 +154,42 @@ fun ReviewScreen(state: AppState, r: Route.Review) {
         saving = true
         scope.launch {
             val id = UUID.randomUUID().toString()
-            runCatching { withContext(Dispatchers.IO) { Store.saveImages(ctx, id, r.pages) } }
-                .onFailure { saving = false; state.message = "Couldn't save the images: ${it.message}"; return@launch }
-            var d = state.data
-            val ownerId = when (owner) {
-                ME -> d.self?.id ?: Person(UUID.randomUUID().toString(), name?.let(::titleCase) ?: "Me", Relation.SELF, true)
-                    .also { d = d.copy(people = d.people + it) }.id
-                OTHER -> Person(UUID.randomUUID().toString(), otherName.ifBlank { "Family member" }.trim(), otherRelation, true)
-                    .also { d = d.copy(people = d.people + it) }.id
-                else -> owner
-            }
-            val doc = Document(id, type, category, title.ifBlank { type.label }.trim(), ownerId,
-                facts.filter { it.value.isNotBlank() }.map { it.copy(value = it.value.trim()) }, r.pages.size, createdAt = System.currentTimeMillis())
-            d = d.copy(documents = d.documents + doc)
-            d = d.copy(people = d.people + suggestRelations(d, doc))
-            state.update { d }
-            if (state.batchTotal > 1) finishItem() else {
-                state.replace(Route.Doc(id))
-                state.message = "Saved to your vault"
+            val replacement = runCatching { withContext(Dispatchers.IO) { Store.stageImageReplacement(ctx, id, r.pages) } }
+                .getOrElse { saving = false; state.message = "Couldn't save the images: ${it.message}"; return@launch }
+            var metadataCommitted = false
+            try {
+                var d = state.data
+                val ownerId = when (owner) {
+                    ME -> d.self?.id ?: Person(UUID.randomUUID().toString(), name?.let(::titleCase) ?: "Me", Relation.SELF, true)
+                        .also { d = d.copy(people = d.people + it) }.id
+                    OTHER -> Person(UUID.randomUUID().toString(), otherName.ifBlank { "Family member" }.trim(), otherRelation, true)
+                        .also { d = d.copy(people = d.people + it) }.id
+                    else -> owner
+                }
+                val doc = Document(id, type, category, title.ifBlank { type.label }.trim(), ownerId,
+                    facts.filter { it.value.isNotBlank() }.map { it.copy(value = it.value.trim()) }, r.pages.size, createdAt = System.currentTimeMillis())
+                d = d.copy(documents = d.documents + doc)
+                d = d.copy(people = d.people + suggestRelations(d, doc))
+                try {
+                    state.update { d }
+                    metadataCommitted = true
+                } catch (e: Exception) {
+                    runCatching { withContext(NonCancellable + Dispatchers.IO) { replacement.rollback(ctx) } }
+                    saving = false
+                    state.message = "Couldn't save the document: ${e.message}"
+                    return@launch
+                }
+                val cleaned = runCatching { withContext(Dispatchers.IO) { replacement.commit() } }.getOrDefault(false)
+                if (state.batchTotal > 1) finishItem() else {
+                    state.replace(Route.Doc(id))
+                    state.message = if (cleaned) "Saved to your vault" else "Saved to your vault; temporary pages need cleanup"
+                }
+            } catch (e: Exception) {
+                if (!metadataCommitted) {
+                    runCatching { withContext(NonCancellable + Dispatchers.IO) { replacement.rollback(ctx) } }
+                }
+                saving = false
+                state.message = if (metadataCommitted) "Saved to your vault; cleanup needs attention" else "Couldn't save the document: ${e.message}"
             }
         }
     }
@@ -176,18 +200,21 @@ fun ReviewScreen(state: AppState, r: Route.Review) {
         val title = title.ifBlank { type.label }.trim()
         val clean = facts.filter { it.value.isNotBlank() }.map { it.copy(value = it.value.trim()) }
         scope.launch {
-            // Write the new pages first, prune only after they are down: a failure keeps the old ones readable.
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    Store.saveImages(ctx, existing.id, r.pages)
-                    Store.pruneImages(ctx, existing.id, r.pages.size)
-                }
-            }.onFailure { saving = false; state.message = "Couldn't save the images: ${it.message}"; return@launch }
-            state.update { d -> d.copy(documents = d.documents.map {
-                if (it.id == existing.id) it.copy(type = type, category = category, title = title, facts = clean, pages = r.pages.size) else it
-            }) }
+            val replacement = runCatching { withContext(Dispatchers.IO) { Store.stageImageReplacement(ctx, existing.id, r.pages) } }
+                .getOrElse { saving = false; state.message = "Couldn't save the images: ${it.message}"; return@launch }
+            try {
+                state.update { d -> d.copy(documents = d.documents.map {
+                    if (it.id == existing.id) it.copy(type = type, category = category, title = title, facts = clean, pages = r.pages.size) else it
+                }) }
+            } catch (e: Exception) {
+                runCatching { withContext(NonCancellable + Dispatchers.IO) { replacement.rollback(ctx) } }
+                saving = false
+                state.message = "Couldn't update the document: ${e.message}"
+                return@launch
+            }
+            val cleaned = runCatching { withContext(Dispatchers.IO) { replacement.commit() } }.getOrDefault(false)
             state.replace(Route.Doc(existing.id))
-            state.message = "Updated “$title”"
+            state.message = if (cleaned) "Updated $title" else "Updated $title; old encrypted pages need cleanup"
         }
     }
 
@@ -381,7 +408,9 @@ fun DocScreen(state: AppState, id: String) {
     }) {
         Cred(listOfNotNull(doc.type.label, owner?.takeIf { it.relation != Relation.SELF }?.relation?.label).joinToString(", "),
             f[FactKey.NAME]?.let(::titleCase) ?: owner?.name ?: doc.title,
-            number?.let { (k, v) -> if (reveal) v else mask(k, v) }, onNum = { reveal = !reveal })
+            number?.let { (k, v) -> if (reveal) v else mask(k, v) },
+            numberSpoken = number?.let { (k, v) -> if (reveal) v else spokenValue(k, v) },
+            onNum = { reveal = !reveal })
         daysLeft(doc)?.takeIf { it <= 90 }?.let { left ->
             Spacer(Modifier.height(12.dp))
             Note(true, Ic.alert, if (left < 0) "Expired" else "Expires in $left days", "Renew it before you need it for a form.")
@@ -391,9 +420,15 @@ fun DocScreen(state: AppState, id: String) {
             Sec("Pages")
             HorizontalPager(pager, Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(24.dp)).background(C.card).border(1.dp, C.line, RoundedCornerShape(24.dp))) { p ->
                 PageImage(id, p, 1200) { bmp ->
-                    Box(Modifier.fillMaxSize().clickable { zoom = p }, contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.fillMaxSize().semantics {
+                            role = Role.Button
+                            contentDescription = "Page ${p + 1} of ${doc.pages}, tap to zoom"
+                        }.clickable { zoom = p },
+                        contentAlignment = Alignment.Center,
+                    ) {
                         if (bmp == null) Spinner(28.dp)
-                        else Image(bmp.asImageBitmap(), "Page ${p + 1}, tap to zoom", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                        else Image(bmp.asImageBitmap(), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                     }
                 }
             }
@@ -404,7 +439,8 @@ fun DocScreen(state: AppState, id: String) {
         if (doc.facts.isEmpty()) Para("No details saved for this document.")
         else Grp(doc.facts.map { fact ->
             @Composable {
-                Kv(fact.key.label, if (reveal) fact.value else mask(fact.key, fact.value), onClick = { editKey = fact.key }) {
+                val shown = if (reveal) fact.value else mask(fact.key, fact.value)
+                Kv(fact.key.label, shown, onClick = { editKey = fact.key }, spoken = if (reveal) fact.value else spokenValue(fact.key, fact.value)) {
                     if (reading == fact.key) Spinner()
                 }
             }
@@ -468,7 +504,9 @@ fun DocScreen(state: AppState, id: String) {
                     Spacer(Modifier.height(8.dp))
                     candidates.forEach { c ->
                         TextButton(onClick = { pick(key, c.value) }, Modifier.fillMaxWidth()) {
-                            Column(Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth().semantics {
+                                contentDescription = "${if (reveal) c.value else spokenValue(key, c.value)}, page ${c.page}"
+                            }) {
                                 Text(if (reveal) c.value else mask(key, c.value), color = C.ink, fontSize = 16.sp)
                                 Text("Page ${c.page}", color = C.ink2, fontSize = 12.sp)
                             }
@@ -486,9 +524,14 @@ fun DocScreen(state: AppState, id: String) {
         confirmButton = {
             TextButton(onClick = {
                 confirmDelete = false
-                Store.deleteImages(ctx, id)
-                state.update { d -> d.copy(documents = d.documents.filter { it.id != id }) }
-                state.back(); state.message = "Document deleted"
+                runCatching {
+                    val removed = state.data.documents.first { it.id == id }
+                    state.update { d -> d.copy(documents = d.documents.filter { it.id != id }) }
+                    Store.deleteImages(ctx, id)
+                    removed
+                }.onSuccess {
+                    state.back(); state.message = "Document deleted"
+                }.onFailure { state.message = "Couldn't delete the document: ${it.message}" }
             }) { Text("Delete", fontWeight = FontWeight.Bold) }
         },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
@@ -532,7 +575,9 @@ fun DigitalIdScreen(state: AppState, id: String?) {
             d.type.label + (data.person(d.ownerId)?.takeIf { it.id != selfId }?.let { ", " + it.name.substringBefore(' ') } ?: "")
         }) { picked = it.id }
 
-        Cred("${doc.type.label}, from your scan", name, number?.let { (k, v) -> "${k.label} ${if (reveal) v else mask(k, v)}" }, alt = true, onNum = { reveal = !reveal }) {
+        val shownNumber = number?.let { (k, v) -> "${k.label} ${if (reveal) v else mask(k, v)}" }
+        val spokenNumber = number?.let { (k, v) -> if (reveal) "${k.label} $v" else spokenValue(k, v) }
+        Cred("${doc.type.label}, from your scan", name, shownNumber, numberSpoken = spokenNumber, alt = true, onNum = { reveal = !reveal }) {
             val extra = listOf(FactKey.DOB, FactKey.GENDER, FactKey.EXPIRY).mapNotNull { k -> f[k]?.let { k to it } }
             if (extra.isNotEmpty()) Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 extra.forEach { (k, v) -> Column { Text(k.label, color = Deep.soft, fontSize = 12.sp); Text(v, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium) } }

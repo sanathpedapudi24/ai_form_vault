@@ -1,0 +1,75 @@
+name: Bug report
+description: Report a problem with AI Form & Vault
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not attach real identity documents (Aadhaar, PAN, passport, licence, bank passbook, etc.). Redact personal data in screenshots.
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      description: Version shown in the app/release (for example 4.3.0).
+      placeholder: "4.3.0"
+    validations:
+      required: true
+  - type: input
+    id: android-version
+    attributes:
+      label: Android version
+      placeholder: "Android 14"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device model
+      placeholder: "Pixel 7"
+    validations:
+      required: true
+  - type: input
+    id: doc-type
+    attributes:
+      label: Document type involved
+      placeholder: "Aadhaar / PAN / bank passbook / not document-specific"
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the exact error message if there was one.
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Extra context
+      description: Logs/screenshots are helpful only if personal data is removed.
+    validations:
+      required: false
+  - type: checkboxes
+    id: no-real-docs
+    attributes:
+      label: Privacy check
+      options:
+        - label: I have not attached a real identity document or unredacted personal data.
+          required: true

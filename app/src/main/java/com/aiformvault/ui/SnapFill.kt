@@ -120,7 +120,7 @@ fun SnapFillScreen(state: AppState) {
     }) {
         when {
             busy -> Column(Modifier.fillMaxWidth().padding(vertical = 64.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Spinner(28.dp); Spacer(Modifier.height(14.dp)); SuText("Working on this phone…")
+                Spinner(28.dp); Spacer(Modifier.height(14.dp)); SuText("Working on this phone...")
             }
             done != null -> {
                 TiText("Filled form", Modifier.padding(horizontal = 4.dp))

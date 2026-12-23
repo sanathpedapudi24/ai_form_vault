@@ -6,9 +6,11 @@
 
 ## Executive Summary
 
-Your app currently uses **Google ML Kit Text Recognition v2** (on-device, via Play Services, Latin script only). You are considering **PaddleOCR** (open-source, Python/PaddlePaddle, 80+ languages including Indian regional scripts) as a replacement or addition.
+> **Evidence warning:** This report contains pre-implementation expectations and illustrative example values, not measured OCR results. The desktop `mlkit` harness filters ground-truth text and is not an OCR baseline. It cannot validate the app's adaptive preprocessing, real ML Kit field accuracy, or latency. Use an Android device/emulator and verified image ground truth for performance claims.
 
-**Bottom line:** PaddleOCR is **more accurate on Indian regional languages and complex document layouts**, but it is **not easier and not lighter** than ML Kit on mobile. ML Kit remains the better default for your current English-only, privacy-first, on-device MVP. PaddleOCR is the right choice if you add Hindi/Devanagari, Tamil, Telugu, Bengali, etc., and you are willing to accept a larger app size and more integration complexity.
+The app uses **Google ML Kit Text Recognition v2** on-device via Play Services, with an adaptive preprocessing pipeline and a limited Devanagari names/relatives fallback. PaddleOCR is an optional future comparison, not a validated replacement recommendation.
+
+**Bottom line:** This repository contains no measured head-to-head result that establishes either engine as more accurate. Keep the current offline ML Kit path unless a reproducible Android benchmark on verified documents justifies a change. Any future OCR engine must preserve on-device processing and review-before-save behavior.
 
 | Criterion | Google ML Kit (current) | PaddleOCR (PP-OCRv4 mobile) | Winner |
 |---|---|---|---|

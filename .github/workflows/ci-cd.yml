@@ -64,8 +64,9 @@ jobs:
 
       # Lint is advisory: the report is uploaded below, but lint findings must not
       # block shipping an APK. Remove continue-on-error to make it a hard gate.
+      # Lint errors block the build. Warnings do not (Gradle lint fails on errors by default).
+      # The HTML report is still uploaded on failure by the next step.
       - name: Run Android Lint
-        continue-on-error: true
         run: ./gradlew lintDebug --no-daemon --stacktrace
 
       - name: Build debug APK
@@ -162,6 +163,28 @@ jobs:
           tag="${GITHUB_REF#refs/tags/}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "name=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify tag matches Gradle version
+        if: env.RELEASE_KEYSTORE_B64 != ''
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF#refs/tags/}"
+          tagver="${tag#v}"
+          gradlever=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          if [ "$tagver" != "$gradlever" ]; then
+            echo "::error title=Version mismatch::tag is $tag but versionName is $gradlever"
+            exit 1
+          fi
+          tagcode=$(git tag --sort=-v:refname | grep -E '^v[0-9]' | grep -v "^${GITHUB_REF_NAME}$" | head -1 || true)
+          curcode=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts)
+          if [ -n "$tagcode" ]; then
+            prevcode=$(git show "${tagcode}:app/build.gradle.kts" | grep -oP 'versionCode\s*=\s*\K[0-9]+' | head -1)
+            if [ -n "$prevcode" ] && [ "$curcode" -le "$prevcode" ]; then
+              echo "::error title=versionCode not incremented::versionCode is $curcode but previous tag $tagcode has $prevcode"
+              exit 1
+            fi
+          fi
+          echo "Version OK: $tag (versionName=$gradlever, versionCode=$curcode)"
 
       - name: Build signed release APK
         if: env.RELEASE_KEYSTORE_B64 != ''

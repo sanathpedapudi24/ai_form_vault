@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting
+    url: https://github.com/sanathpedapudi24/ai_form_vault/wiki/Troubleshooting
+    about: Check common setup and device issues first.
+  - name: Project wiki
+    url: https://github.com/sanathpedapudi24/ai_form_vault/wiki
+    about: Product, architecture, and OCR documentation.

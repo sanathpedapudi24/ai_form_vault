@@ -1,35 +1,27 @@
-# Tech Stack — decided 2026-10-11
+# Tech Stack — offline Android MVP
 
-Native Android MVP. Every hard requirement (Autofill Service, Keystore,
-ML Kit, Material 3 dynamic color) is native, so there is no cross-platform
-layer. Kotlin Multiplatform is the path if Phase 3 needs iOS.
+AI Form & Vault is a native Android app. The shipped product has no account,
+backend, cloud AI, analytics or `INTERNET` permission.
 
 | Concern | Choice |
 |---|---|
-| Language / UI | Kotlin, Jetpack Compose, Material 3 components |
-| Visual style | Material 3 structure + soft animated aurora/glow gradient backgrounds (FeralUI-style), drawn with Compose `Canvas` radial gradients (works on all API levels; static when animations are off) |
-| Capture | ML Kit Document Scanner (crop, edge detection, quality guidance) |
-| OCR | ML Kit Text Recognition v2, on-device, unbundled via Play services (Latin script). Adaptive progressive pipeline: 3000px input, plain-first with quality gate (Aadhaar checksum / PAN pattern / date density), escalating to contrast → Otsu binarization → 90/180/270° rotation only when plain fails. Early exit cuts inference ~50–70% on clean docs. Devanagari later. |
-| Extraction / classification | On-device, rule-based per Indian document type. No cloud AI. |
-| Database | One AES-256-GCM encrypted JSON file (Keystore key) + per-page encrypted images. Room + SQLCipher only if vaults reach thousands of documents |
-| Search | In-memory keyword + rule-based natural language (`Matching.kt`) |
-| Document encryption | AES-256-GCM via `javax.crypto`, keys in Android Keystore |
-| Access | No account. Biometric/PIN app lock via `androidx.biometric` |
-| Autofill | Native `AutofillService` |
-| Backend | None for MVP |
-| Reminders | WorkManager daily job + local notifications |
-| Backup | Passphrase-encrypted `.aivault` file (PBKDF2 + AES-256-GCM) via the system file picker |
+| Language / UI | Kotlin, Jetpack Compose, Material 3 components and the app's green design system |
+| Capture | ML Kit Document Scanner (edge detection, crop, quality guidance) and Android document/file pickers |
+| OCR | ML Kit Text Recognition v2, on-device via Play services (Latin) with a limited Devanagari names/relatives fallback. Adaptive pipeline applies EXIF orientation, plain OCR, contrast, Otsu binarization and rotations when structural extraction is weak. OCR output remains a user-confirmed suggestion. |
+| Extraction / classification | On-device Kotlin rules for Aadhaar, PAN, voter ID, driving licence, passport, vehicle RC, marksheets and bank passbooks; no cloud AI |
+| Database | Room metadata backed by SQLCipher. A random 256-bit DB key is sealed by Android Keystore; `vault.bin` is legacy migration input only. |
+| Page images | Re-encoded JPEG files encrypted individually with AES-256-GCM and an Android Keystore key; staged before replacing existing pages |
+| Search | In-memory keyword and rule-based matching (`Matching.kt`) |
+| Access | No account. Optional local PIN with salted PBKDF2 hash and optional biometric prompt; the PIN is an app/autofill gate, not the database encryption key. |
+| Autofill | Native Android `AutofillService`; shareable facts only, credential/password fields excluded, local PIN confirmation required when configured |
+| Reminders | WorkManager daily check with local notifications at expiry thresholds; OS scheduling is best-effort |
+| Backup | Passphrase-encrypted `.aivault` archive (PBKDF2-HMAC-SHA256 + AES-256-GCM) through Android's file picker; restore validates IDs, entries and required pages and has a 512 MiB decompressed-content limit |
 
 ## Deliberately deferred
 
-- Accounts, backend, sync: Phase 2 (PRD §29). Supersedes FR-AUTH-01/02/04 for the MVP.
-- Cloud AI: off. Revisit only with explicit per-document consent.
-- Semantic/vector search: Phase 2.
-- Browser extension, cross-platform: Phase 3.
-
-## Gradient guardrails (from PRODUCT.md anti-references)
-
-- Gradients are backgrounds only: never gradient text, never decorative glass panels.
-- Not a purple/cyan palette.
-- Animation respects reduced-motion and never gates content.
-- Text on gradients must still meet WCAG AA contrast.
+- Accounts, backend, cloud sync and server-side AI (future phase; no network permission today).
+- Semantic/vector search.
+- DigiLocker integration and Play Billing.
+- PDF SnapFill and broad non-English OCR beyond the limited Devanagari name fallback.
+- Fact-level extraction confidence/provenance scoring.
+- Browser extension and cross-platform clients.

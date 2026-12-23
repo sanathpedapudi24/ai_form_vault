@@ -1,4 +1,4 @@
-package com.aiformvault.ui
+﻿package com.aiformvault.ui
 
 import android.Manifest
 import android.content.Intent
@@ -25,6 +25,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -40,6 +42,7 @@ import com.aiformvault.bestFacts
 import com.aiformvault.mask
 import com.aiformvault.mismatches
 import com.aiformvault.profile
+import com.aiformvault.spokenValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -80,7 +83,7 @@ fun ProfileScreen(state: AppState) {
             state.message = "Encrypting backup…"
             state.message = runCatching { withContext(Dispatchers.IO) { Store.exportBackup(ctx, state.data, pass, uri) } }
                 .fold({ "Backup saved. Keep the passphrase safe: it can't be recovered." }, { "Backup failed: ${it.message}" })
-        }
+        } else pass?.fill('\u0000')
     }
     val importFrom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { restoreUri = uri; passFor = "import" }
@@ -109,7 +112,8 @@ fun ProfileScreen(state: AppState) {
         else Grp(keys.map { key ->
             @Composable {
                 val v = best[key].orEmpty()
-                Kv(key.label, if (reveal || !key.sensitive) v else mask(key, v), onClick = { editing = key to v }) {
+                val shown = if (reveal || !key.sensitive) v else mask(key, v)
+                Kv(key.label, shown, onClick = { editing = key to v }, spoken = if (reveal || !key.sensitive) v else spokenValue(key, v)) {
                     if (entries.any { it.key == key && it.manual }) Text("You", fontSize = 12.sp, color = C.ink2)
                 }
             }
@@ -181,12 +185,16 @@ fun ProfileScreen(state: AppState) {
                 Column {
                     SuText("Forms can be rejected over a mismatch. Get the wrong document corrected at the issuing office.")
                     m.values.forEach { (v, src) ->
+                        val shown = if (reveal) v else mask(m.key, v)
+                        val spoken = if (reveal) v else spokenValue(m.key, v)
                         TextButton(onClick = {
                             choosing = null
                             state.update { d -> d.copy(manual = d.manual.filter { it.key != m.key } + ManualFact(m.key, v, System.currentTimeMillis())) }
                         }, Modifier.fillMaxWidth()) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Text(if (reveal) v else mask(m.key, v), color = C.ink, fontSize = 16.sp)
+                            Column(Modifier.fillMaxWidth().semantics {
+                                contentDescription = "$spoken, from ${src.joinToString(", ")}"
+                            }) {
+                                Text(shown, color = C.ink, fontSize = 16.sp)
                                 Text(src.joinToString(", "), color = C.ink2, fontSize = 12.sp)
                             }
                         }
@@ -239,8 +247,16 @@ fun ProfileScreen(state: AppState) {
                     } else restoreUri?.let { uri ->
                         scope.launch {
                             state.message = "Restoring…"
-                            runCatching { withContext(Dispatchers.IO) { Store.importBackup(ctx, state.data, p1.toCharArray(), uri) } }
-                                .onSuccess { merged -> val added = merged.documents.size - state.data.documents.size; state.update { merged }; state.message = "Restored $added document${if (added == 1) "" else "s"}" }
+                            val password = p1.toCharArray()
+                            p1 = ""; p2 = ""
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    val merged = Store.importBackup(ctx, state.data, password, uri)
+                                    val added = merged.documents.filter { restored -> state.data.documents.none { it.id == restored.id } }
+                                    Store.saveRestored(ctx, merged, added)
+                                    merged to added.size
+                                }
+                            }.onSuccess { (merged, added) -> state.data = merged; state.message = "Restored $added document${if (added == 1) "" else "s"}" }
                                 .onFailure { state.message = it.message ?: "Restore failed" }
                         }
                     }

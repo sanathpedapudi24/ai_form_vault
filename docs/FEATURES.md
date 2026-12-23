@@ -28,12 +28,12 @@ Recognised: Aadhaar (front and back, with checksum-validated numbers), PAN
 (old and new layouts, fixing common misreads like O/0 and I/1), Voter ID,
 driving licence, passport (front from the machine-readable lines; back page
 for parents, spouse and address), vehicle RC, marksheets and bank passbooks
-(account number, IFSC, bank, branch). Every page runs plain 3000px OCR first;
-if the read is weak (few alphanumerics, no ID numbers or dates), it escalates
-through boosted contrast (faint passbook print), Otsu binarization (laminated
-PAN glare), and rotated variants (90/180/270° for sideways cards) — stopping
-early when a clean read is confirmed. This keeps inference fast on good scans
-while still rescuing hard ones. Extracted: name, DOB,
+(account number, IFSC, bank, branch). Every page is read at up to 3000px. Weak reads escalate through boosted
+contrast, Otsu binarization and 90/180/270° rotations. Pass selection favors
+structured document facts and keeps the best candidate if no pass reaches the
+early-exit gate. EXIF orientation is applied to gallery images. Hindi OCR is a
+limited fallback for names and named relatives when the Latin pass has no
+usable name; it is not general Hindi text extraction. Extracted: name, DOB,
 gender, father's / mother's / spouse's names, address and PIN code, mobile,
 email, blood group, nationality, ID numbers, roll number, expiry.
 
@@ -86,14 +86,18 @@ are written onto the image, which you can zoom and share or print.
 Corrections are saved back to your profile.
 
 ## System-wide autofill
-A native Android autofill service. Once you pick it in Android settings,
-other apps and websites get a "Fill N fields from AI Form & Vault"
-suggestion for fields it can confidently match, including dropdowns. ID numbers other than PAN
-are never offered.
+A native Android Autofill service. Enable it in Android settings and turn on
+"Offer my details" in the app. When a PIN is configured, accepting an Autofill
+suggestion first requires that local PIN; no profile values are returned while
+the vault is locked. Password and credential fields are excluded, values for
+partial name/address fields and ambiguous dropdowns are not guessed. Only
+shareable profile facts (including PAN, but not other ID numbers) are eligible.
+Autofill works only where Android exposes compatible field metadata.
 
 ## Expiry reminders
-A local notification 90, 30 and 7 days before a document expires, and on
-the day.
+A local WorkManager check runs daily and may post a local notification after a
+document enters the 90-, 30-, 7-day or expired threshold. Android controls the
+actual execution time; exact-day delivery is not guaranteed.
 
 ## Backup & restore
 Export one `.aivault` file encrypted with your passphrase, saved wherever

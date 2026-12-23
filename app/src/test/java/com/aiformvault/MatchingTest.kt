@@ -13,7 +13,7 @@ class MatchingTest {
     private val sis = Person("sis", "Priya Kumar", Relation.SIBLING, true)
 
     private fun doc(id: String, type: DocType, owner: String, vararg facts: Pair<FactKey, String>, note: String = "") =
-        Document(id, type, type.category, "${type.label} — x", owner, facts.map { Fact(it.first, it.second) }, 1, note, createdAt = id.hashCode().toLong())
+        Document(id, type, type.category, "${type.label} - x", owner, facts.map { Fact(it.first, it.second) }, 1, note, createdAt = id.hashCode().toLong())
 
     private val data = VaultData(
         documents = listOf(
@@ -38,6 +38,22 @@ class MatchingTest {
         assertNull(matchLabel("Hotel"))
     }
 
+    @Test fun autofillHintsAndFieldSafety() {
+        assertEquals(FactKey.PIN_CODE, matchAutofillField("postalCode", null))
+        assertNull(matchAutofillField(null, "PIN"))
+        assertNull(matchAutofillField("password", "PIN code"))
+        assertNull(matchAutofillField("given-name", "First name"))
+        assertNull(matchAutofillField("address-line1", "Address"))
+        assertEquals(FactKey.NAME, matchAutofillField("name", "Full name"))
+        assertEquals(FactKey.PIN_CODE, matchLabel("PIN code"))
+        assertNull(matchLabel("PIN"))
+    }
+
+    @Test fun dropdownAutofillRequiresAnExactNormalizedOption() {
+        assertEquals(1, autofillOptionIndex("Female", listOf("Male", "Female")))
+        assertNull(autofillOptionIndex("Male", listOf("Married", "Other")))
+    }
+
     @Test fun fuzzyNames() {
         assertTrue(sameName("RAHUL KUMAR", "Kumar Rahul"))
         assertTrue(sameName("Rahul Kumar Sharma", "Rahul Sharma"))
@@ -57,6 +73,16 @@ class MatchingTest {
     @Test fun searchByRelation() = assertEquals(listOf("2"), search("sister's aadhaar", data, today).map { it.id })
 
     @Test fun searchByExpiry() = assertEquals(listOf("3"), search("what expires next year", data, today).map { it.id })
+
+    @Test fun searchByExpiryWithinNinetyDays() {
+        fun date(d: LocalDate) = d.format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+        val near = data.copy(documents = listOf(
+            doc("soon", DocType.PASSPORT, "me", FactKey.EXPIRY to date(today.plusDays(90))),
+            doc("later", DocType.PASSPORT, "me", FactKey.EXPIRY to date(today.plusDays(91))),
+            doc("past", DocType.PASSPORT, "me", FactKey.EXPIRY to date(today.minusDays(1))),
+        ))
+        assertEquals(listOf("soon"), search("expiring within 90 days", near, today).map { it.id })
+    }
 
     @Test fun searchByCategory() = assertEquals(setOf("1", "2", "5"), search("ID documents", data, today).map { it.id }.toSet())
 

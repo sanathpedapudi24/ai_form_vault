@@ -15,7 +15,7 @@ private val labelSynonyms: List<Pair<FactKey, List<String>>> = listOf(
     FactKey.GENDER to listOf("gender", "sex"),
     FactKey.EMAIL to listOf("email", "e-mail", "mail id"),
     FactKey.PHONE to listOf("mobile", "phone", "contact no", "contact number", "tel", "cell"),
-    FactKey.PIN_CODE to listOf("pin code", "pincode", "pin", "postal code", "zip"),
+    FactKey.PIN_CODE to listOf("pin code", "pincode", "postal code", "zip", "postalcode"),
     FactKey.IFSC to listOf("ifsc", "ifs code"),
     FactKey.ACCOUNT_NO to listOf("account no", "account number", "a/c no", "a/c number", "ac no", "bank account"),
     FactKey.BANK_NAME to listOf("bank name", "name of bank", "name of the bank", "bank"),
@@ -53,6 +53,23 @@ fun matchHint(hint: String): FactKey? = when (hint.lowercase()) {
     "birthdatefull" -> FactKey.DOB
     "gender" -> FactKey.GENDER
     else -> matchLabel(hint)
+}
+
+/** Autofill hint/label classifier that rejects credentials and partial values before profile matching. */
+fun matchAutofillField(hint: String?, label: String?): FactKey? {
+    val h = hint?.trim()?.lowercase().orEmpty()
+    val l = label?.trim().orEmpty()
+    val credential = Regex("""(?i)(password|passwd|passcode|credential|secret|one[- ]?time[- ]?code|otp|security code|cvv|cvc)""")
+    if (credential.containsMatchIn(h) || credential.containsMatchIn(l)) return null
+    if (h in setOf("given-name", "additional-name", "family-name", "name-prefix", "name-suffix",
+            "address-line1", "address-line2", "address-line3", "address-level1", "address-level2", "address-level3")) return null
+    if (Regex("""(?i)\b(pin|passcode)\b""").containsMatchIn(l) && !Regex("""(?i)\b(pin\s*code|pincode)\b""").containsMatchIn(l)) return null
+    return matchHint(h).takeIf { it != null } ?: matchLabel(l)
+}
+
+fun autofillOptionIndex(value: String, options: List<String>): Int? {
+    val target = normalize(FactKey.GENDER, value)
+    return options.indexOfFirst { normalize(FactKey.GENDER, it) == target }.takeIf { it >= 0 }
 }
 
 // ---------- People ----------
@@ -121,13 +138,15 @@ fun search(query: String, data: VaultData, today: LocalDate = LocalDate.now()): 
 
     val expiryWindow: Long? = when {
         Regex("""\b(expir\w*|valid\w*|renew\w*|lapse\w*)\b""").containsMatchIn(q) -> when {
+            Regex("""\bwithin\s+90\s+days?\b""").containsMatchIn(q) -> 90L
             "next year" in q || "this year" in q -> ChronoUnit.DAYS.between(today, today.withDayOfYear(1).plusYears(if ("next" in q) 2 else 1))
             "month" in q -> 31L
             else -> 180L
         }
         else -> null
     }
-    q = q.replace(Regex("""\b(expir\w*|valid\w*|renew\w*|lapse\w*|soon|next|this|year|month)\b"""), " ")
+    q = q.replace(Regex("""\bwithin\s+\d+\s+days?\b"""), " ")
+        .replace(Regex("""\b(expir\w*|valid\w*|renew\w*|lapse\w*|within|soon|next|this|year|month|days?)\b"""), " ")
 
     val relation = relationWords.entries.firstOrNull { Regex("""\b${it.key}\b""").containsMatchIn(q) }?.also {
         q = q.replace(Regex("""\b${it.key}\b"""), " ")
@@ -143,7 +162,7 @@ fun search(query: String, data: VaultData, today: LocalDate = LocalDate.now()): 
         if (category != null && d.category != category) return@mapNotNull null
         if (expiryWindow != null) {
             val left = d.expiry()?.let { ChronoUnit.DAYS.between(today, it) } ?: return@mapNotNull null
-            if (left > expiryWindow) return@mapNotNull null
+            if (left !in 0..expiryWindow) return@mapNotNull null
         }
         val hay = buildString {
             append(d.title).append(' ').append(d.type.label).append(' ').append(d.category.label).append(' ')

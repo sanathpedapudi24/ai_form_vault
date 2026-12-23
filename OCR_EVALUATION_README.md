@@ -1,5 +1,7 @@
 # OCR Evaluation Package — AI Form & Vault
 
+> **Evidence warning:** The checked-in `test_set/` and desktop `mlkit` mode are synthetic/simulated, not measurements of ML Kit. The simulator filters ground-truth text and does not run image OCR, adaptive passes or Android models. Do not use its accuracy/timing figures as product performance evidence. Real ML Kit evaluation must run the app's OCR pipeline on Android with verified image/field ground truth.
+
 **Goal:** Decide whether to replace/add **PaddleOCR** alongside your current **Google ML Kit** OCR for Indian ID documents (Aadhaar, PAN, Voter ID, Driving Licence, Passport, Bank passbook) — including regional languages.
 
 ---
@@ -17,10 +19,10 @@
 
 ## Your current stack (already in the app)
 
-- `Ocr.kt` — Google ML Kit Text Recognition v2, Latin script only, on-device via Play Services
-- `Extractor.kt` — rule-based extraction for Aadhaar (Verhoeff checksum), PAN (O/0, I/1 fixes), Voter ID, DL, Passport MRZ, Bank passbook
+- `Ocr.kt` — Google ML Kit Text Recognition v2 on-device, with adaptive preprocessing and a limited Devanagari names/relatives fallback
+- `Extractor.kt` — rule-based extraction for Aadhaar (Verhoeff checksum), PAN (O/0, I/1 fixes), Voter ID, DL, Vehicle RC, Passport MRZ, and Bank passbook
 - `build.gradle.kts` — already depends on `play-services-mlkit-text-recognition:19.0.1` + `play-services-mlkit-document-scanner:16.0.0`
-- `TECH_STACK.md` notes Devanagari support is "later" (Phase 2)
+- Devanagari support is limited to a fallback pass for names/relatives when Latin OCR has no usable name; it is not general multilingual OCR.
 
 ---
 

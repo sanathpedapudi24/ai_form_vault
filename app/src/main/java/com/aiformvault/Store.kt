@@ -3,6 +3,8 @@ package com.aiformvault
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import androidx.exifinterface.media.ExifInterface
 import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -10,9 +12,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.zip.ZipEntry
+import java.util.UUID
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.crypto.Cipher
@@ -62,7 +66,7 @@ object Store {
         f.parentFile?.mkdirs()
         val tmp = File(f.path + ".tmp")
         tmp.writeBytes(bytes)
-        tmp.renameTo(f)
+        check(tmp.renameTo(f)) { "Couldn't commit encrypted file" }
     }
 
     private fun vaultFile(ctx: Context) = File(ctx.filesDir, "vault.bin")
@@ -94,22 +98,29 @@ object Store {
         return open(sealed, key)
     }
 
-    /** Read: the SQLCipher database is the source of truth; legacy `vault.bin` is migrated on first run. */
-    fun load(ctx: Context): VaultData = runCatching { readFromDb(ctx) }.getOrNull() ?: readLegacy(ctx)
+    /** Read: the SQLCipher database is the source of truth; only a genuinely new DB may fall back to legacy data. */
+    fun load(ctx: Context): VaultData {
+        return try {
+            readFromDb(ctx)
+        } catch (dbError: Exception) {
+            val legacy = vaultFile(ctx)
+            if (!legacy.exists()) throw IllegalStateException("Couldn't open the encrypted vault", dbError)
+            runCatching { readLegacy(ctx) }.getOrElse { throw IllegalStateException("Couldn't open the encrypted vault or legacy backup", dbError) }
+        }
+    }
 
     private fun readFromDb(ctx: Context): VaultData {
         val db = db(ctx)
         val dao = db.dao()
-        val rows = VaultRows(
+        // First launch after the upgrade: migrate before loading the in-memory snapshot.
+        if (dao.documents().isEmpty()) migrateLegacy(ctx, db)
+        return VaultRows(
             documents = dao.documents(),
             facts = dao.facts(),
             people = dao.people(),
             manual = dao.manualFacts(),
             fieldsFilled = dao.fieldsFilled().firstOrNull()?.v?.toIntOrNull() ?: 0,
-        )
-        // First launch after the upgrade: an empty database plus a leftover legacy file means "migrate me".
-        if (dao.documents().isEmpty()) migrateLegacy(ctx, db)
-        return rows.toVault()
+        ).toVault()
     }
 
     /**
@@ -142,14 +153,63 @@ object Store {
         db(ctx).dao().replaceAll(data.toRows())
     }
 
-    /** Re-encodes each page as a ≤2000px JPEG before encrypting: keeps the vault small without losing readability. */
+    fun saveRestored(ctx: Context, data: VaultData, added: List<Document>) {
+        try {
+            save(ctx, data)
+        } catch (e: Exception) {
+            added.forEach { deleteImages(ctx, it.id) }
+            throw e
+        }
+    }
+
+    class ImageReplacement internal constructor(private val docId: String, private val previous: File) {
+        fun commit(): Boolean = previous.deleteRecursively()
+        fun rollback(ctx: Context) {
+            deleteImages(ctx, docId)
+            previous.listFiles().orEmpty().forEach { old ->
+                check(old.renameTo(File(imgDir(ctx), "${docId}_${old.name.removePrefix("$docId-")}")))
+            }
+            previous.deleteRecursively()
+        }
+    }
+
     fun saveImages(ctx: Context, docId: String, pages: List<Uri>) {
-        val k = key()
-        pages.forEachIndexed { i, uri ->
-            val bmp = decodeScaled(ctx, uri, 2000) ?: return@forEachIndexed
-            val out = ByteArrayOutputStream()
-            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
-            atomicWrite(imgFile(ctx, docId, i), seal(out.toByteArray(), k))
+        stageImageReplacement(ctx, docId, pages).commit()
+    }
+
+    fun stageImageReplacement(ctx: Context, docId: String, pages: List<Uri>): ImageReplacement {
+        require(pages.isNotEmpty()) { "No document pages to save" }
+        val dir = imgDir(ctx)
+        val staging = File(dir, ".$docId-${UUID.randomUUID()}.staging").apply { check(mkdirs()) }
+        val previous = File(dir, ".$docId-${UUID.randomUUID()}.previous").apply { check(mkdirs()) }
+        var installed = 0
+        val moved = mutableListOf<Pair<File, File>>()
+        try {
+            val k = key()
+            pages.forEachIndexed { i, uri ->
+                val bmp = decodeScaled(ctx, uri, 2000) ?: error("Couldn't read page ${i + 1}")
+                val out = ByteArrayOutputStream()
+                check(bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)) { "Couldn't encode page ${i + 1}" }
+                atomicWrite(File(staging, "$i.bin"), seal(out.toByteArray(), k))
+            }
+            val oldFiles = dir.listFiles { f -> f.name.startsWith("${docId}_") }.orEmpty()
+            oldFiles.forEach { old ->
+                val backup = File(previous, "${docId}-${old.name.removePrefix("${docId}_")}")
+                check(old.renameTo(backup))
+                moved += old to backup
+            }
+            pages.indices.forEach { i ->
+                check(File(staging, "$i.bin").renameTo(imgFile(ctx, docId, i))) { "Couldn't save page ${i + 1}" }
+                installed++
+            }
+            return ImageReplacement(docId, previous)
+        } catch (e: Exception) {
+            repeat(installed) { imgFile(ctx, docId, it).delete() }
+            moved.forEach { (original, backup) -> check(backup.renameTo(original)) { "Couldn't restore the previous page files" } }
+            throw e
+        } finally {
+            staging.deleteRecursively()
+            if (!previous.listFiles().orEmpty().isNotEmpty()) previous.deleteRecursively()
         }
     }
 
@@ -171,11 +231,12 @@ object Store {
     }
 
     /** Drops page files past [keep]. Used when a document is updated with fewer pages than before. */
-    fun pruneImages(ctx: Context, docId: String, keep: Int) {
-        imgDir(ctx).listFiles { f -> f.name.startsWith("${docId}_") }?.forEach { f ->
+    fun pruneImages(ctx: Context, docId: String, keep: Int): Boolean {
+        val oldFiles = imgDir(ctx).listFiles { f -> f.name.startsWith("${docId}_") }.orEmpty().filter { f ->
             val page = f.name.removePrefix("${docId}_").removeSuffix(".bin").toIntOrNull()
-            if (page == null || page >= keep) f.delete()
+            page == null || page >= keep
         }
+        return oldFiles.all { !it.exists() || it.delete() }
     }
 
     /** "Forgot PIN" last resort: there's no account to recover through, so the vault goes. */
@@ -188,9 +249,27 @@ object Store {
     fun decodeScaled(ctx: Context, uri: Uri, maxPx: Int): Bitmap? {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
         opts.inSampleSize = sampleSize(opts.outWidth, opts.outHeight, maxPx)
         opts.inJustDecodeBounds = false
-        return ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        val decoded = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        val orientation = runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+        val matrix = Matrix().apply {
+            when (orientation) {
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> { setRotate(90f); postScale(-1f, 1f) }
+                ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+                ExifInterface.ORIENTATION_TRANSVERSE -> { setRotate(270f); postScale(-1f, 1f) }
+                ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(270f)
+            }
+        }
+        if (matrix.isIdentity) return decoded
+        return runCatching { Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true) }
+            .getOrElse { decoded }
     }
 
     private fun sampleSize(w: Int, h: Int, maxPx: Int): Int {
@@ -203,51 +282,110 @@ object Store {
 
     private val MAGIC = "AIVAULT1".toByteArray()
 
-    private fun passKey(pass: CharArray, salt: ByteArray): SecretKey =
-        SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(PBEKeySpec(pass, salt, 210_000, 256)).encoded, "AES")
+    private fun readBounded(input: InputStream, limit: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            total += n
+            require(total <= limit) { "Backup exceeds the supported size limit" }
+            out.write(buffer, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private fun passKey(pass: CharArray, salt: ByteArray): SecretKey {
+        val spec = PBEKeySpec(pass, salt, 210_000, 256)
+        return try {
+            SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, "AES")
+        } finally {
+            spec.clearPassword()
+        }
+    }
 
     // ponytail: builds the backup in memory, fine up to a few hundred MB of scans; stream it if vaults get bigger.
     fun exportBackup(ctx: Context, data: VaultData, pass: CharArray, out: Uri) {
-        val zip = ByteArrayOutputStream()
-        ZipOutputStream(zip).use { z ->
-            z.putNextEntry(ZipEntry("vault.json")); z.write(toJson(data).toString().toByteArray()); z.closeEntry()
-            for (d in data.documents) for (p in 0 until d.pages) {
-                val bytes = imageBytes(ctx, d.id, p) ?: continue
-                z.putNextEntry(ZipEntry("img/${d.id}_$p.jpg")); z.write(bytes); z.closeEntry()
+        try {
+            val zip = ByteArrayOutputStream()
+            ZipOutputStream(zip).use { z ->
+                z.putNextEntry(ZipEntry("vault.json")); z.write(toJson(data).toString().toByteArray()); z.closeEntry()
+                for (d in data.documents) for (p in 0 until d.pages) {
+                    val bytes = imageBytes(ctx, d.id, p) ?: error("Missing page ${p + 1} of ${d.title}")
+                    z.putNextEntry(ZipEntry("img/${d.id}_$p.jpg")); z.write(bytes); z.closeEntry()
+                }
             }
+            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val sealed = seal(zip.toByteArray(), passKey(pass, salt))
+            ctx.contentResolver.openOutputStream(out)?.use { it.write(MAGIC + salt + sealed) } ?: error("Couldn't write the backup file")
+        } finally {
+            pass.fill('\u0000')
         }
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val sealed = seal(zip.toByteArray(), passKey(pass, salt))
-        ctx.contentResolver.openOutputStream(out)?.use { it.write(MAGIC + salt + sealed) } ?: error("Couldn't write the backup file")
     }
 
     /** Merges a backup into the current vault: adds documents and people it doesn't already have. Returns the merged vault. */
     fun importBackup(ctx: Context, current: VaultData, pass: CharArray, file: Uri): VaultData {
-        val all = ctx.contentResolver.openInputStream(file)?.use { it.readBytes() } ?: error("Couldn't read the backup file")
+        try {
+            return importBackupContents(ctx, current, pass, file)
+        } finally {
+            pass.fill('\u0000')
+        }
+    }
+
+    private fun importBackupContents(ctx: Context, current: VaultData, pass: CharArray, file: Uri): VaultData {
+        val all = ctx.contentResolver.openInputStream(file)?.use { readBounded(it, 512L * 1024 * 1024) } ?: error("Couldn't read the backup file")
         require(all.size > 40 && all.copyOfRange(0, 8).contentEquals(MAGIC)) { "That isn't an AI Form & Vault backup" }
         val zipBytes = runCatching { open(all.copyOfRange(24, all.size), passKey(pass, all.copyOfRange(8, 24))) }
             .getOrElse { throw IllegalArgumentException("Wrong passphrase") }
-        var restored = VaultData()
+        var restored: VaultData? = null
         val images = mutableMapOf<String, ByteArray>()
+        var total = 0L
+        var entries = 0
         ZipInputStream(zipBytes.inputStream()).use { z ->
             generateSequence { z.nextEntry }.forEach { e ->
-                val bytes = z.readBytes()
+                require(++entries <= 20_000) { "Backup contains too many entries" }
+                val imageName = Regex("""img/([0-9a-fA-F-]{36})_(\d+)\.jpg""").matchEntire(e.name)
+                require(e.name == "vault.json" || imageName != null) { "Backup contains an unsupported entry" }
+                require(e.name != "vault.json" || restored == null) { "Backup contains duplicate metadata" }
+                val limit = if (e.name == "vault.json") 16L * 1024 * 1024 else 32L * 1024 * 1024
+                val bytes = readBounded(z, limit)
+                total += bytes.size
+                require(total <= 512L * 1024 * 1024) { "Backup exceeds the supported size limit" }
                 if (e.name == "vault.json") restored = fromJson(JSONObject(String(bytes)))
                 else images[e.name.removePrefix("img/").removeSuffix(".jpg")] = bytes
             }
         }
-        val k = key()
-        val newDocs = restored.documents.filter { r -> current.documents.none { it.id == r.id } }
-        for (d in newDocs) for (p in 0 until d.pages) images["${d.id}_$p"]?.let { atomicWrite(imgFile(ctx, d.id, p), seal(it, k)) }
-        // Keep one "Me": a restored self merges into the current one.
-        val selfMap = if (current.self != null && restored.self != null) mapOf(restored.self!!.id to current.self!!.id) else emptyMap()
-        val newPeople = restored.people.filter { r -> r.id !in selfMap && current.people.none { it.id == r.id } }
-        return current.copy(
-            documents = current.documents + newDocs.map { it.copy(ownerId = selfMap[it.ownerId] ?: it.ownerId) },
-            people = current.people + newPeople,
-            manual = current.manual + restored.manual.filter { r -> current.manual.none { it.key == r.key && it.value == r.value } },
-            fieldsFilled = current.fieldsFilled + restored.fieldsFilled,
-        )
+        val vault = requireNotNull(restored) { "Backup metadata is missing" }
+        require(vault.documents.all { it.id.matches(Regex("""[0-9a-fA-F-]{36}""")) && it.pages >= 0 }) { "Backup contains an invalid document" }
+        val newDocs = vault.documents.filter { r -> current.documents.none { it.id == r.id } }
+        require(newDocs.all { d -> (0 until d.pages).all { p -> "${d.id}_$p" in images } }) { "Backup is missing one or more document pages" }
+        val staged = File(imgDir(ctx), ".restore-${UUID.randomUUID()}.staging").apply { check(mkdirs()) }
+        val installed = mutableListOf<File>()
+        try {
+            val k = key()
+            for (d in newDocs) for (p in 0 until d.pages) atomicWrite(File(staged, "${d.id}_$p.bin"), seal(images.getValue("${d.id}_$p"), k))
+            // Keep one "Me": a restored self merges into the current one.
+            val selfMap = if (current.self != null && vault.self != null) mapOf(vault.self!!.id to current.self!!.id) else emptyMap()
+            val newPeople = vault.people.filter { r -> r.id !in selfMap && current.people.none { it.id == r.id } }
+            val merged = current.copy(
+                documents = current.documents + newDocs.map { it.copy(ownerId = selfMap[it.ownerId] ?: it.ownerId) },
+                people = current.people + newPeople,
+                manual = current.manual + vault.manual.filter { r -> current.manual.none { it.key == r.key && it.value == r.value } },
+                fieldsFilled = maxOf(current.fieldsFilled, vault.fieldsFilled),
+            )
+            newDocs.forEach { d -> for (p in 0 until d.pages) {
+                val target = imgFile(ctx, d.id, p)
+                check(File(staged, "${d.id}_$p.bin").renameTo(target)) { "Couldn't restore page ${p + 1} of ${d.title}" }
+                installed += target
+            } }
+            return merged
+        } catch (e: Exception) {
+            installed.forEach { it.delete() }
+            throw e
+        } finally {
+            staged.deleteRecursively()
+        }
     }
 
     // ---------- JSON ----------

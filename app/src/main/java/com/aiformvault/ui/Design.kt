@@ -1,4 +1,4 @@
-package com.aiformvault.ui
+﻿package com.aiformvault.ui
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -64,6 +65,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -124,8 +127,8 @@ fun Screen(
     overlay: @Composable BoxScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.fillMaxSize().widthIn(max = 840.dp).align(Alignment.TopCenter)) {
             if (header != null) header() else if (title != null) Bar(title, onBack, actions)
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 4.dp)) {
                 content()
@@ -134,7 +137,7 @@ fun Screen(
             }
             if (dock != null) Dock(dock)
         }
-        overlay()
+        Box(Modifier.fillMaxSize().widthIn(max = 840.dp).align(Alignment.TopCenter)) { overlay() }
     }
 }
 
@@ -151,11 +154,11 @@ fun Bar(title: String, onBack: (() -> Unit)? = null, actions: @Composable RowSco
     }
 }
 
-/** `.ib`: 44dp round icon button. */
+/** `.ib`: 48dp min touch target icon button. */
 @Composable
 fun IconBtn(icon: ImageVector, label: String, onClick: () -> Unit) {
     Box(
-        Modifier.size(44.dp).clip(CircleShape).background(C.card).border(1.dp, C.line, CircleShape)
+        Modifier.size(48.dp).clip(CircleShape).background(C.card).border(1.dp, C.line, CircleShape)
             .clickable(onClick = onClick).semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { I(icon, tint = C.ink) }
@@ -201,7 +204,7 @@ fun Grp(rows: List<@Composable () -> Unit>) {
 @Composable
 fun Item(lead: @Composable () -> Unit, title: String, sub: String? = null, end: @Composable () -> Unit = {}, titleColor: Color = C.ink, subText: AnnotatedString? = null, onClick: (() -> Unit)? = null) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 72.dp).tap(onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().heightIn(min = 72.dp).tap(onClick).semantics { }.padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         lead()
@@ -235,11 +238,16 @@ fun initials(name: String) = name.trim().split(Regex("\\s+")).filter { it.isNotE
 
 /** `.kv`: key/value row; value `.off` when unset. */
 @Composable
-fun Kv(k: String, v: String?, onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().tap(onClick).padding(horizontal = 18.dp, vertical = 15.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(k, Modifier.width(104.dp), fontSize = 14.sp, color = C.ink2)
+fun Kv(k: String, v: String?, onClick: (() -> Unit)? = null, spoken: String? = null, trailing: @Composable () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().tap(onClick).semantics {
+            contentDescription = if (v.isNullOrBlank()) "$k, not set" else "$k, ${spoken ?: v}"
+        }.padding(horizontal = 18.dp, vertical = 15.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(k, Modifier.widthIn(min = 88.dp, max = 104.dp), fontSize = 14.sp, color = C.ink2)
         if (v.isNullOrBlank()) Text("Not set", Modifier.weight(1f), fontSize = 16.sp, color = C.ink2)
-        else Text(v, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight(550), color = C.ink)
+        else Text(v, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight(550), color = C.ink, softWrap = true)
         trailing()
     }
 }
@@ -262,7 +270,7 @@ enum class BtnKind { Pri, Tonal, Line, Ghost }
 /** `.btn` (.pri / .tonal / .line / .ghost, `.sm`). */
 @Composable
 fun Btn(text: String, kind: BtnKind = BtnKind.Pri, modifier: Modifier = Modifier, small: Boolean = false, icon: ImageVector? = null, enabled: Boolean = true, fill: Boolean = !small, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(if (small) 19.dp else 28.dp)
+    val shape = RoundedCornerShape(if (small) 20.dp else 28.dp)
     val (bg, fg) = when (kind) {
         BtnKind.Pri -> C.g to C.on
         BtnKind.Tonal -> C.gs to C.g
@@ -270,9 +278,9 @@ fun Btn(text: String, kind: BtnKind = BtnKind.Pri, modifier: Modifier = Modifier
         BtnKind.Ghost -> Color.Transparent to C.ink
     }
     Row(
-        modifier.then(if (fill) Modifier.fillMaxWidth() else Modifier).height(if (small) 38.dp else 56.dp).clip(shape).background(bg)
+        modifier.then(if (fill) Modifier.fillMaxWidth() else Modifier).heightIn(min = if (small) 48.dp else 56.dp).clip(shape).background(bg)
             .then(if (kind == BtnKind.Line) Modifier.border(1.5.dp, C.line, shape) else Modifier)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = if (small) 18.dp else 24.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = if (small) 18.dp else 24.dp, vertical = if (small) 10.dp else 0.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
     ) {
         val c = if (enabled) fg else fg.copy(alpha = 0.4f)
@@ -285,7 +293,7 @@ fun Btn(text: String, kind: BtnKind = BtnKind.Pri, modifier: Modifier = Modifier
 /** `.tbtn`: text button in brand green. */
 @Composable
 fun TBtn(text: String, color: Color = C.g, enabled: Boolean = true, onClick: () -> Unit) =
-    Box(Modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 16.dp),
+    Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center) {
         Text(text, color = if (enabled) color else color.copy(alpha = 0.4f), fontWeight = FontWeight(650), fontSize = 15.sp)
     }
@@ -349,10 +357,10 @@ fun <T> Chips(options: List<T>, selected: T, label: (T) -> String, onPick: (T) -
 /** `.chip` / `.chip.on` */
 @Composable
 fun Chip(text: String, on: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(19.dp)
+    val shape = RoundedCornerShape(20.dp)
     Row(
-        Modifier.height(38.dp).clip(shape).background(if (on) C.g else C.card).border(1.dp, if (on) C.g else C.line, shape)
-            .clickable(role = Role.RadioButton, onClick = onClick).padding(horizontal = 16.dp),
+        Modifier.heightIn(min = 48.dp).clip(shape).background(if (on) C.g else C.card).border(1.dp, if (on) C.g else C.line, shape)
+            .clickable(role = Role.RadioButton, onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (on) I(Ic.check, 16.dp, C.on)
@@ -382,7 +390,7 @@ fun Dock(content: @Composable ColumnScope.() -> Unit) {
 
 /** `.cred` / `.cred.alt`: dark credential card. [onNum] makes the number tappable (reveal). */
 @Composable
-fun Cred(label: String, name: String, num: String?, alt: Boolean = false, onNum: (() -> Unit)? = null, extra: (@Composable ColumnScope.() -> Unit)? = null) {
+fun Cred(label: String, name: String, num: String?, numberSpoken: String? = null, alt: Boolean = false, onNum: (() -> Unit)? = null, extra: (@Composable ColumnScope.() -> Unit)? = null) {
     Column(
         Modifier.fillMaxWidth().heightIn(min = 196.dp).clip(RoundedCornerShape(28.dp)).background(if (alt) Deep.credAlt else Deep.cred).padding(22.dp),
         verticalArrangement = Arrangement.SpaceBetween,
@@ -395,7 +403,9 @@ fun Cred(label: String, name: String, num: String?, alt: Boolean = false, onNum:
             Text(name, fontFamily = Disp, fontWeight = FontWeight.Bold, fontSize = 30.sp, lineHeight = 34.sp, letterSpacing = (-0.025).em, color = Color.White)
             if (num != null) {
                 Box(Modifier.padding(top = 14.dp).fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.2f)))
-                Text(num, Modifier.padding(top = 14.dp).tap(onNum), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.08.em, color = Deep.num)
+                Text(num, Modifier.padding(top = 14.dp).tap(onNum).semantics {
+                    contentDescription = (numberSpoken ?: num) + if (onNum != null) ", tap to show or hide" else ""
+                }, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.08.em, color = Deep.num)
             }
             extra?.invoke(this)
         }
@@ -609,12 +619,16 @@ fun Prog(fraction: Float) {
 @Composable
 fun Sw(on: Boolean, label: String, onChange: (Boolean) -> Unit) {
     val shape = RoundedCornerShape(16.dp)
-    Box(
-        Modifier.size(52.dp, 32.dp).clip(shape).background(if (on) C.g else C.card2).border(2.dp, if (on) C.g else C.ink2, shape)
-            .clickable(role = Role.Switch) { onChange(!on) }.semantics { contentDescription = label },
-        contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
-        Box(Modifier.padding(horizontal = if (on) 2.dp else 4.dp).size(if (on) 24.dp else 18.dp).clip(CircleShape).background(if (on) C.on else C.ink2))
+    Box(Modifier.heightIn(min = 48.dp).widthIn(min = 52.dp).semantics {
+        contentDescription = label
+        toggleableState = if (on) ToggleableState.On else ToggleableState.Off
+    }.clickable(role = Role.Switch) { onChange(!on) }, contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.size(52.dp, 32.dp).clip(shape).background(if (on) C.g else C.card2).border(2.dp, if (on) C.g else C.ink2, shape),
+            contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(Modifier.padding(horizontal = if (on) 2.dp else 4.dp).size(if (on) 24.dp else 18.dp).clip(CircleShape).background(if (on) C.on else C.ink2))
+        }
     }
 }
 

@@ -51,13 +51,6 @@ object Ocr {
     /** Max image side fed to ML Kit: 3000px (was 2400) for sharper small text. */
     private const val OCR_MAX_PX = 3000
 
-    /** Below this alphanumeric count, plain text is considered too weak to trust. */
-    private const val MIN_ALPHANUM_FOR_EARLY_EXIT = 60
-
-    /** Aadhaar: 4-4-4 digit groups. PAN: 5 letters + 4 digits + 1 letter. */
-    private val aadhaarRx = Regex("""\b\d{4}\s?\d{4}\s?\d{4}\b""")
-    private val panRx = Regex("""\b[A-Z]{5}[0-9]{4}[A-Z]\b""")
-    private val dateRx = Regex("""\b\d{2}[/-]\d{2}[/-]\d{4}\b""")
 
     private fun recognize(bmp: Bitmap): Text = Tasks.await(recognizer.process(InputImage.fromBitmap(bmp, 0)))
 
@@ -92,49 +85,37 @@ object Ocr {
             }.orEmpty()
         }
 
-    /** Progressive OCR with early exit. Returns the first pass that clears the quality gate. */
+    /** Progressive OCR: preserve the strongest structured read and continue after a failed variant. */
     private fun adaptiveBest(bmp: Bitmap): String {
-        // Pass 1: plain, high resolution — always runs.
-        val plain = recognizePass(bmp, "plain")
-        if (qualityGoodEnough(plain.text)) return plain.text
-
-        // Pass 2: boosted contrast — helps faint grey print (passbooks, old Aadhaar).
-        val contrast = recognizePass(highContrast(bmp), "contrast")
-        if (qualityGoodEnough(contrast.text)) return contrast.text
-
-        // Pass 3: Otsu binarization — helps laminated PAN glare / low contrast.
-        val binarized = recognizePass(binarizeOtsu(bmp), "binarized")
-        if (qualityGoodEnough(binarized.text)) return binarized.text
-
-        // Pass 4: rotations — only for sideways cards (expensive, last resort).
-        for (angle in listOf(90f, 180f, 270f)) {
-            val rotated = recognizePass(rotate(bmp, angle), "rot${angle.toInt()}")
-            if (qualityGoodEnough(rotated.text)) return rotated.text
+        val passes = mutableListOf<OcrSelection.Pass>()
+        fun attempt(variant: String, image: Bitmap, owned: Boolean = false) {
+            try {
+                runCatching { recognize(image).text }
+                    .onSuccess { text -> if (text.isNotBlank()) passes += OcrSelection.Pass(variant, text) }
+            } finally {
+                if (owned && !image.isRecycled) image.recycle()
+            }
         }
+        fun done(): String? = passes.lastOrNull()?.text?.takeIf(OcrSelection::goodEnough)
 
-        // Nothing cleared the gate: return the variant with the most alphanumerics.
-        val all = listOf(plain, contrast, binarized)
-        return all.maxByOrNull { it.alphaNumCount }?.text.orEmpty()
+        attempt("plain", bmp)
+        done()?.let { return it }
+
+        runCatching { highContrast(bmp) }.onSuccess { attempt("contrast", it, owned = true) }
+        done()?.let { return it }
+
+        runCatching { binarizeOtsu(bmp) }.onSuccess { attempt("binarized", it, owned = true) }
+        done()?.let { return it }
+
+        for (angle in listOf(90f, 180f, 270f)) {
+            runCatching { rotate(bmp, angle) }.onSuccess { image ->
+                attempt("rot${angle.toInt()}", image, owned = true)
+            }
+            done()?.let { return it }
+        }
+        return OcrSelection.best(passes)?.text.orEmpty()
     }
 
-    /** Quality gate: is this OCR result good enough to stop escalating? */
-    private fun qualityGoodEnough(text: String): Boolean {
-        val alphaNum = text.count(Char::isLetterOrDigit)
-        if (alphaNum < MIN_ALPHANUM_FOR_EARLY_EXIT) return false
-
-        // Strong structural signals: real ID numbers or dates found.
-        if (aadhaarRx.matches(text.replace(Regex("""\s"""), ""))) return true
-        if (panRx.find(text) != null) return true
-        if (dateRx.findAll(text).count() >= 2) return true
-
-        // High alphanumeric density also indicates a clean read.
-        return alphaNum >= 150
-    }
-
-    private fun recognizePass(bmp: Bitmap, variant: String): OcrPass {
-        val text = recognize(bmp).text
-        return OcrPass(variant, text, text.count(Char::isLetterOrDigit))
-    }
 
     /** Greyscale, then contrast x2 pivoted at 150. */
     private fun highContrast(src: Bitmap): Bitmap {

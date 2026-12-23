@@ -173,6 +173,40 @@ class ExtractorTest {
         assertEquals("rahul.k@example.com", f[FactKey.EMAIL])
     }
 
+    @Test fun vehicleRc() {
+        val (type, f) = facts(
+            """
+            REGISTRATION CERTIFICATE
+            Owner Name: RAHUL KUMAR
+            Registration No: MH 12 AB 1234
+            Validity: 14/08/2030
+            """
+        )
+        assertEquals(DocType.VEHICLE_RC, type)
+        assertEquals("RAHUL KUMAR", f[FactKey.NAME])
+        assertEquals("MH 12 AB 1234", f[FactKey.VEHICLE_REG])
+        assertEquals("14/08/2030", f[FactKey.EXPIRY])
+        assertEquals(listOf(FactKey.NAME, FactKey.VEHICLE_REG, FactKey.EXPIRY), expectedFacts[type])
+    }
+
+    @Test fun bankPassbook() {
+        val (type, f) = facts(
+            """
+            State Bank of India
+            Savings Bank Passbook
+            Account Holder: RAHUL KUMAR
+            A/C No: 12345678901
+            IFSC: SBIN0001234
+            Branch: Pune
+            """
+        )
+        assertEquals(DocType.BANK, type)
+        assertEquals("RAHUL KUMAR", f[FactKey.NAME])
+        assertEquals("12345678901", f[FactKey.ACCOUNT_NO])
+        assertEquals("SBIN0001234", f[FactKey.IFSC])
+        assertEquals("State Bank Of India", f[FactKey.BANK_NAME])
+    }
+
     @Test fun suggestedTitle() {
         assertEquals("PAN card — Rahul Kumar", suggestTitle(DocType.PAN, listOf(Fact(FactKey.NAME, "RAHUL KUMAR"))))
         assertEquals("Marksheet", suggestTitle(DocType.MARKSHEET, emptyList()))
